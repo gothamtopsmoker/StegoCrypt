@@ -234,7 +234,9 @@ def hide_secret(carrier_text: str, secret: str, password: str) -> str:
     if len(words) > 1:
         return f"{words[0]} {ZW_DELIM}{invisible_stream}{ZW_DELIM}{words[1]}"
     # [EDGE CASE / NOŚNIK JEDNOWYRAZOWY]:
-    # Obsługa nośnika bez spacji (np. pojedynczy token, hasło, słowo)
+    # Obsługa nośnika bez spacji (wstrzyknięcie wewnątrz słowa chroni przy zaznaczaniu tekstu)
+    if len(carrier_text) > 1:
+        return f"{carrier_text[0]}{ZW_DELIM}{invisible_stream}{ZW_DELIM}{carrier_text[1:]}"
     return f"{carrier_text}{ZW_DELIM}{invisible_stream}{ZW_DELIM}"
 
 
@@ -434,6 +436,18 @@ def _prompt_interactive_source(
         if choice == "0":
             return None
 
+        norm_choice_path = _normalize_user_path(choice)
+        if norm_choice_path and os.path.isfile(norm_choice_path):
+            try:
+                content = _read_text_file_safe(norm_choice_path)
+                if not content.strip():
+                    print_fn(f"[BŁĄD] {allow_blank_warning}")
+                    continue
+                return content
+            except ValueError as e:
+                print_fn(f"[BŁĄD] {e}")
+                continue
+
         direct_choice = "2" if prefer_file else "1"
         file_choice = "1" if prefer_file else "2"
 
@@ -445,12 +459,49 @@ def _prompt_interactive_source(
                 if not text.strip():
                     print_fn(f"[BŁĄD] {allow_blank_warning}")
                     continue
+                if ZW_DELIM not in text:
+                    norm_text_path = _normalize_user_path(text)
+                    if norm_text_path and os.path.isfile(norm_text_path):
+                        try:
+                            content = _read_text_file_safe(norm_text_path)
+                        except ValueError as e:
+                            print_fn(f"[BŁĄD] {e}")
+                            continue
+                        if not content.strip():
+                            print_fn(f"[BŁĄD] {allow_blank_warning}")
+                            continue
+                        return content
+                    if prefer_file:
+                        if os.path.isfile(file_hint):
+                            try:
+                                hint_content = _read_text_file_safe(file_hint)
+                            except ValueError:
+                                hint_content = ""
+                            if ZW_DELIM in hint_content:
+                                visible = (
+                                    hint_content.replace(ZW_ZERO, "")
+                                    .replace(ZW_ONE, "")
+                                    .replace(ZW_DELIM, "")
+                                    .lstrip("\ufeff")
+                                    .strip()
+                                )
+                                if visible == text.strip():
+                                    print_fn(
+                                        f"[INFO] Konsola Windows usunęła niewidoczne znaki przy wklejaniu — automatycznie wczytano pełny steganogram z pliku '{file_hint}'."
+                                    )
+                                    return hint_content
+                        print_fn(
+                            f"[BŁĄD] Podany tekst nie zawiera niewidocznych znaków StegoCrypt (kopiowanie z okna konsoli Windows usuwa znaki Zero-Width). Użyj opcji [1] Wczytaj z pliku (np. {file_hint})."
+                        )
+                        break
                 return text
         elif choice == file_choice:
             while True:
-                raw_path = input_fn(f"Podaj ścieżkę do pliku (np. {file_hint}, lub '0' aby wrócić): ")
+                raw_path = input_fn(f"Podaj ścieżkę do pliku [Enter = {file_hint}, lub '0' aby wrócić]: ")
                 if raw_path.strip() == "0":
                     break
+                if not raw_path.strip():
+                    raw_path = file_hint
                 try:
                     content = _read_text_file_safe(raw_path)
                 except ValueError as e:

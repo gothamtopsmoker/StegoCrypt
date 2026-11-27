@@ -280,6 +280,8 @@ class TestStegoCryptSecurity(unittest.TestCase):
         i w 100% bezbłędnie odzyskiwany.
         """
         stego = hide_secret("PojedynczeSlowo", self.secret, self.password)
+        self.assertTrue(stego.startswith("P" + ZW_DELIM))
+        self.assertTrue(stego.endswith("ojedynczeSlowo"))
         recovered = extract_secret(stego, self.password)
         self.assertEqual(recovered, self.secret)
 
@@ -694,6 +696,37 @@ class TestStegoCryptInteractive(unittest.TestCase):
                 match,
                 f"Wykryto lokalną ścieżkę systemową w pliku {filename}: {match.group(0) if match else ''}",
             )
+
+    def test_interactive_extract_default_enter_and_filename_in_direct_option(self):
+        """
+        Cel testu: Weryfikacja domyślnego Entera (= wynik.txt) przy odczycie z pliku
+        oraz automatycznego wczytania pliku, gdy użytkownik poda nazwę pliku w opcji [2].
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            stego_path = os.path.join(tmpdir, "wynik.txt")
+            secret_msg = "Sekretny test UX PowerShell!"
+            pwd = "HasloTestoweUX!2026"
+            with open(stego_path, "w", encoding="utf-8") as f:
+                f.write(hide_secret("asd", secret_msg, pwd))
+
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(tmpdir)
+                # 1) Naciśnięcie Enter przy ścieżce w opcji [1] (domyślnie wynik.txt)
+                out1: list[str] = []
+                ans1 = iter(["2", "1", "", pwd, "n", "0"])
+                rc1 = run_interactive_mode(input_fn=lambda _p="": next(ans1), print_fn=out1.append)
+                self.assertEqual(rc1, 0)
+                self.assertIn(secret_msg, out1)
+
+                # 2) Wpisanie nazwy pliku 'wynik.txt' mimo wybrania opcji [2] (tekst bezpośredni)
+                out2: list[str] = []
+                ans2 = iter(["2", "2", "wynik.txt", pwd, "n", "0"])
+                rc2 = run_interactive_mode(input_fn=lambda _p="": next(ans2), print_fn=out2.append)
+                self.assertEqual(rc2, 0)
+                self.assertIn(secret_msg, out2)
+            finally:
+                os.chdir(old_cwd)
 
 
 if __name__ == "__main__":
