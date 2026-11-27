@@ -22,7 +22,69 @@ chcp 65001
 ```bash
 git clone https://github.com/gothamtopsmoker/StegoCrypt.git
 cd StegoCrypt
+chmod +x stegocrypt.sh
 ```
+
+### ⚡ Szybkie uruchomienie i proste aliasy (jedno polecenie `stegocrypt`)
+
+Program zawiera gotowe skrypty startowe (`stegocrypt.ps1` dla Windows oraz `stegocrypt.sh` dla Linux/macOS), które automatycznie wykrywają Pythona 3.10+ i uruchomione bez argumentów otwierają **przyjazne menu krok po kroku** (z argumentami działają tak samo jak `cybersec.py`).
+
+#### Windows (PowerShell)
+1. Jednorazowo zezwól na uruchamianie lokalnych skryptów (jeśli system je blokuje):
+   ```powershell
+   Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+   ```
+2. Uruchom program bezpośrednio z folderu projektu:
+   ```powershell
+   .\stegocrypt.ps1
+   ```
+3. *(Opcjonalnie)* Dodaj globalny alias `stegocrypt` do swojego profilu PowerShell (`$PROFILE`), aby uruchamiać program z dowolnego miejsca jednym słowem `stegocrypt` (przy założeniu folderu `$HOME\StegoCrypt` lub `<ścieżka-do-projektu>`):
+   ```powershell
+   if (!(Test-Path $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force }
+   Add-Content -Path $PROFILE -Value "`nfunction stegocrypt { & `"`$HOME\StegoCrypt\stegocrypt.ps1`" @args }"
+   . $PROFILE
+   ```
+
+#### Linux / macOS (Bash / Zsh)
+1. Nadaj uprawnienia wykonywania i uruchom skrypt z katalogu projektu:
+   ```bash
+   chmod +x stegocrypt.sh
+   ./stegocrypt.sh
+   ```
+2. *(Opcjonalnie)* Dodaj trwały alias `stegocrypt` do `~/.bashrc` (Linux/Bash) lub `~/.zshrc` (macOS/Zsh), przy założeniu katalogu `~/StegoCrypt` (lub `<ścieżka-do-projektu>`):
+   ```bash
+   # Dla Bash (Linux):
+   echo 'alias stegocrypt="\"$HOME/StegoCrypt/stegocrypt.sh\""' >> ~/.bashrc
+   source ~/.bashrc
+
+   # Dla Zsh (macOS / Linux):
+   echo 'alias stegocrypt="\"$HOME/StegoCrypt/stegocrypt.sh\""' >> ~/.zshrc
+   source ~/.zshrc
+   ```
+   Od teraz wpisanie w dowolnym terminalu samego polecenia `stegocrypt` otworzy menu interaktywne, a np. `stegocrypt demo` uruchomi pokaz działania.
+
+---
+
+## 🖥️ Tryb Interaktywny dla Każdego (Bez znajomości komend)
+
+Jeśli nie chcesz zapamiętywać flag linii poleceń, uruchom StegoCrypt w trybie interaktywnym:
+
+- **Windows (PowerShell):** `.\stegocrypt.ps1` lub `python cybersec.py --interactive` (skrót `-I` / `--menu`)
+- **Linux / macOS (Bash/Zsh):** `./stegocrypt.sh` lub `python3 cybersec.py --interactive` (skrót `-I` / `--menu`)
+- **Z ustawionym aliasem:** po prostu wpisz `stegocrypt`
+
+Program wyświetli czytelne menu i poprowadzi Cię krok po kroku:
+```text
+--- MENU GŁÓWNE ---
+[1] Ukryj i zaszyfruj tajną wiadomość
+[2] Wyodrębnij i odszyfruj ukrytą wiadomość
+[3] Pokaz działania (Demo)
+[4] Krótka instrukcja obsługi
+[0] Zakończ program
+```
+1. **Ukrywanie (`[1]`):** Wybierasz tekst nośny (wpisany ręcznie lub z pliku `.txt`), podajesz tajną wiadomość, wpisujesz hasło dwukrotnie (znaki są ukryte podczas pisania) i zapisujesz wynik do pliku (domyślnie `wynik.txt`) lub wyświetlasz na ekranie.
+2. **Odczyt (`[2]`):** Wskazujesz otrzymany plik `.txt` (lub wklejasz tekst) i podajesz hasło. W razie błędnego hasła lub brakującego pliku program wyświetla zrozumiały komunikat `[BŁĄD]` i wraca do menu.
+3. **Bezpieczne przerwanie:** W dowolnym momencie możesz wpisać `0` lub nacisnąć `Ctrl+C`, aby czysto zakończyć działanie.
 
 ---
 
@@ -123,7 +185,12 @@ Moj tajny klucz: 9988-ABCD
 
 ## 🚀 Przegląd Parametrów Linii Poleceń (CLI)
 
-Uruchomienie skryptu bez żadnych argumentów (`python cybersec.py` lub `python3 cybersec.py`) wyświetla pełny ekran pomocy (`usage / --help`) i kończy działanie z kodem 0.
+Uruchomienie samego skryptu bez żadnych argumentów (`python cybersec.py` lub `python3 cybersec.py`) wyświetla pełny ekran pomocy (`usage / --help`) i kończy działanie z kodem `0`. Aby uruchomić menu krok po kroku bezpośrednio z Pythona, użyj flagi `-I` / `--interactive` / `--menu` (skrypty `stegocrypt.ps1` i `stegocrypt.sh` włączają ten tryb automatycznie po uruchomieniu bez argumentów).
+
+| Flaga globalna | Opis |
+|---|---|
+| `-I, --interactive, --menu` | Uruchamia przyjazne, interaktywne menu krok po kroku |
+| `-h, --help` | Wyświetla pomoc CLI i kończy działanie z kodem `0` |
 
 ### Podkomenda `hide` (ukrywanie)
 | Parametr (krótki / długi) | Opis |
@@ -170,7 +237,7 @@ python3 cybersec.py demo
 
 ## 🧪 Testy Bezpieczeństwa
 
-Projekt zawiera wbudowany zestaw 25 rygorystycznych testów jednostkowych i integracyjnych weryfikujących poprawność kryptograficzną, integralność danych oraz odporność na ataki:
+Projekt zawiera wbudowany zestaw 33 rygorystycznych testów jednostkowych i integracyjnych weryfikujących poprawność kryptograficzną, integralność danych, tryb interaktywny, skrypty startowe oraz odporność na ataki:
 
 **Windows (PowerShell):**
 ```powershell
@@ -186,7 +253,7 @@ python3 -m unittest test_cybersec.py
 python3 -m unittest -v test_cybersec.py
 ```
 
-### Zakres weryfikacji testów (25/25):
+### Zakres weryfikacji testów (33/33):
 1. **Moduł kryptograficzno-jednostkowy (`TestStegoCryptSecurity` – 19 testów):**
    - **Pełny cykl end-to-end:** Bezstratne szyfrowanie i odzyskanie tekstu (`test_correct_roundtrip`).
    - **Zasada Kerckhoffsa:** Niemożność odszyfrowania przy użyciu nieprawidłowego hasła (`test_wrong_password_rejected`).
@@ -211,6 +278,13 @@ python3 -m unittest -v test_cybersec.py
    - **Elegancka obsługa błędów:** Pusty nośnik kończy się kodem 1 bez śladu stosu traceback (`test_cli_error_empty_carrier`).
    - **Wykluczające się flagi:** Podanie sprzecznych parametrów (np. `-c` i `-cf`) zwraca kod 2 `argparse` (`test_cli_mutually_exclusive_args`).
    - **Brak steganogramu:** Błąd ekstrakcji ze zwykłego tekstu zwraca kod 1 (`test_cli_extract_invalid_text`).
+
+3. **Moduł trybu interaktywnego i skryptów startowych (`TestStegoCryptInteractive` – 8 testów):**
+   - **Pełny cykl E2E przez potok stdin:** Ukrycie wiadomości do pliku i odszyfrowanie w jednym przebiegu `--interactive` (`test_interactive_hide_and_extract_roundtrip_with_files`).
+   - **Obsługa błędnego hasła i braku pliku:** Czytelne komunikaty `[BŁĄD]` bez zrzutu stosu (`Traceback`) i bezpieczny powrót do menu (`test_interactive_wrong_password_graceful_error`, `test_interactive_missing_file_graceful_error`).
+   - **Wprowadzanie bezpośrednie i weryfikacja hasła:** Przepływ bez plików (`test_interactive_direct_text_roundtrip`) oraz ponawianie przy niezgodnym powtórzeniu hasła (`test_interactive_password_mismatch_retries`).
+   - **Odporność menu, demo i instrukcja:** Nieprawidłowy wybór opcji, przerwanie `EOFError`/`KeyboardInterrupt` (`test_interactive_invalid_menu_choice_and_eof_exit`), wbudowane opcje `[3]` Demo i `[4]` Instrukcja (`test_interactive_help_and_demo_menu_options`).
+   - **Skrypty startowe, LF i prywatność:** Weryfikacja obecności `stegocrypt.ps1`, `stegocrypt.sh`, `.gitattributes`, końców linii LF w `.sh` oraz braku prywatnych ścieżek użytkownika (`test_wrappers_and_privacy_hygiene`).
 
 ---
 
@@ -248,6 +322,12 @@ python3 -m unittest -v test_cybersec.py
 ### 7. Komunikat: `[ANULOWANO] Przerwano wprowadzanie hasła.`
 - **Przyczyna:** Naciśnięcie kombinacji klawiszy `Ctrl+C` lub zamknięcie strumienia wejścia (`EOF`) podczas monitu o hasło.
 - **Rozwiązanie:** Program bezpiecznie przerywa operację bez generowania śladu stosu traceback; ponów polecenie i wprowadź hasło.
+
+### 8. Blokada uruchomienia `stegocrypt.ps1` (PowerShell) lub `Permission denied` dla `stegocrypt.sh` (Linux/macOS)
+- **Przyczyna:** Domyślna polityka wykonywania skryptów w Windows PowerShell lub brak uprawnienia wykonywania (`+x`) w systemach Unix.
+- **Rozwiązanie:**
+  - **Windows (PowerShell):** wykonaj jednorazowo `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+  - **Linux / macOS (Bash/Zsh):** nadaj uprawnienia poleceniem `chmod +x stegocrypt.sh`.
 
 ---
 

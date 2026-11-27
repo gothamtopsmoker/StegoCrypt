@@ -18,7 +18,9 @@ Zestaw testów dzieli się na dwa główne moduły testowe:
    - Standaryzacja kodów wyjścia (exit code 0 = sukces, 1 = błąd domenowy, 2 = błąd składni CLI).
 """
 
+import getpass
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -36,6 +38,7 @@ from cybersec import (
     encrypt_payload,
     extract_secret,
     hide_secret,
+    run_interactive_mode,
     zero_width_to_bytes,
 )
 
@@ -308,7 +311,11 @@ class TestStegoCryptCLI(unittest.TestCase):
     wzajemnie wykluczające się flagi, operacje plikowe i standaryzację kodów wyjścia.
     """
 
-    def _run_cmd(self, args: list[str]) -> subprocess.CompletedProcess[str]:
+    def _run_cmd(
+        self,
+        args: list[str],
+        input_text: str | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         """
         Pomocnik uruchamiający cybersec.py w odrębnym podprocesie z izolacją kodowania UTF-8.
         Chroni przed problemami ze stronami kodowymi konsoli Windows (np. CP852/CP1250)
@@ -317,10 +324,12 @@ class TestStegoCryptCLI(unittest.TestCase):
         cmd = [sys.executable, CYBERSEC_SCRIPT] + args
         return subprocess.run(
             cmd,
+            input=input_text,
             capture_output=True,
             text=True,
             encoding="utf-8",
-            errors="replace"
+            errors="replace",
+            timeout=30,
         )
 
     def test_cli_no_args_shows_help(self):
@@ -423,6 +432,268 @@ class TestStegoCryptCLI(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         output = res.stderr + res.stdout
         self.assertIn("[BŁĄD]", output)
+
+
+class TestStegoCryptInteractive(unittest.TestCase):
+    """
+    Zestaw testów weryfikujący przyjazny tryb interaktywny (--interactive / -I / --menu),
+    skrypty startowe oraz brak prywatnych ścieżek użytkownika w plikach projektu.
+    """
+
+    def _run_cmd(
+        self,
+        args: list[str],
+        input_text: str | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        cmd = [sys.executable, CYBERSEC_SCRIPT] + args
+        return subprocess.run(
+            cmd,
+            input=input_text,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+
+    def test_interactive_hide_and_extract_roundtrip_with_files(self):
+        """
+        Cel testu: Weryfikacja pełnego cyklu E2E w trybie interaktywnym (--interactive) przez potok stdin.
+        Metoda weryfikacji: Użytkownik ukrywa tajną wiadomość w pliku nośnym, zapisuje wynik do pliku,
+        a następnie w tym samym menu odszyfrowuje ją poprawnym hasłem bez zrzutu stosu (Traceback).
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            carrier_file = os.path.join(tmpdir, "nosnik.txt")
+            stego_file = os.path.join(tmpdir, "wynik.txt")
+            with open(carrier_file, "w", encoding="utf-8") as f:
+                f.write("To jest zwykła wiadomość służbowa na jutro.")
+
+            secret_msg = "Tajny raport interaktywny: ąęćżźółń 2026!"
+            pwd = "HasloInteraktywne!2026"
+
+            scripted_inputs = "\n".join([
+                "1",              # Menu: Ukryj
+                "2",              # Nośnik z pliku
+                carrier_file,
+                "1",              # Tajna wiadomość bezpośrednio
+                secret_msg,
+                pwd,
+                pwd,
+                "1",              # Zapisz do pliku
+                stego_file,
+                "2",              # Menu: Wyodrębnij
+                "1",              # Źródło z pliku
+                stego_file,
+                pwd,
+                "n",              # Nie zapisuj odszyfrowanej do pliku
+                "0",              # Wyjście
+            ]) + "\n"
+
+            res = self._run_cmd(["--interactive"], input_text=scripted_inputs)
+            combined = res.stdout + res.stderr
+            self.assertEqual(res.returncode, 0, msg=combined)
+            self.assertNotIn("Traceback", combined)
+            self.assertTrue(os.path.exists(stego_file))
+            self.assertIn("=== ODSZYFROWANA WIADOMOŚĆ ===", res.stdout)
+            self.assertIn(secret_msg, res.stdout)
+
+    def test_interactive_wrong_password_graceful_error(self):
+        """
+        Cel testu: Weryfikacja czytelnego komunikatu błędu przy błędnym haśle w trybie interaktywnym.
+        Metoda weryfikacji: Błędne hasło wypisuje [BŁĄD] oraz 'Błędne hasło' bez Traceback i wraca do menu.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            stego_file = os.path.join(tmpdir, "wynik.txt")
+            with open(stego_file, "w", encoding="utf-8") as f:
+                f.write(hide_secret("Zwykły tekst nośny.", "Sekret", "PoprawneHaslo123!"))
+
+            scripted_inputs = "\n".join([
+                "2",              # Menu: Wyodrębnij
+                "1",              # Źródło z pliku
+                stego_file,
+                "BledneHaslo999",
+                "0",              # Wyjście
+            ]) + "\n"
+
+            res = self._run_cmd(["--interactive"], input_text=scripted_inputs)
+            combined = res.stdout + res.stderr
+            self.assertEqual(res.returncode, 0, msg=combined)
+            self.assertNotIn("Traceback", combined)
+            self.assertIn("[BŁĄD]", res.stdout)
+            self.assertIn("Błędne hasło", res.stdout)
+
+    def test_interactive_missing_file_graceful_error(self):
+        """
+        Cel testu: Weryfikacja obsługi nieistniejącego pliku w trybie interaktywnym bez awarii.
+        Metoda weryfikacji: Podanie błędnej ścieżki wypisuje [BŁĄD] i pozwala wrócić do menu oraz wyjść kodem 0.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing_path = os.path.join(tmpdir, "nie_ma_takiego_pliku.txt")
+            scripted_inputs = "\n".join([
+                "2",              # Menu: Wyodrębnij
+                "1",              # Źródło z pliku
+                missing_path,     # Nieistniejący plik
+                "0",              # Powrót z podawania ścieżki
+                "0",              # Powrót do menu głównego
+                "0",              # Wyjście
+            ]) + "\n"
+
+            res = self._run_cmd(["-I"], input_text=scripted_inputs)
+            combined = res.stdout + res.stderr
+            self.assertEqual(res.returncode, 0, msg=combined)
+            self.assertNotIn("Traceback", combined)
+            self.assertIn("[BŁĄD]", res.stdout)
+            self.assertIn("nie istnieje", res.stdout)
+
+    def test_interactive_direct_text_roundtrip(self):
+        """
+        Cel testu: Weryfikacja ukrywania i odczytu bez pośrednictwa plików (wpisanie tekstu wprost w menu).
+        """
+        captured: list[str] = []
+        answers_part1 = iter([
+            "1",
+            "1",
+            "Spotkanie jutro o 12:00 w biurze.",
+            "1",
+            "Kod dostępu: 42-ALFA",
+            "Tajne123!",
+            "Tajne123!",
+            "2",  # Wyświetl na ekranie
+            "0",
+        ])
+        rc1 = run_interactive_mode(
+            input_fn=lambda _p="": next(answers_part1),
+            print_fn=captured.append,
+        )
+        self.assertEqual(rc1, 0)
+        marker_idx = captured.index("\n=== ZAMASKOWANY TEKST ===")
+        stego_text = captured[marker_idx + 1]
+
+        captured2: list[str] = []
+        answers_part2 = iter([
+            "2",
+            "2",  # Wklej zamaskowany tekst bezpośrednio
+            stego_text,
+            "Tajne123!",
+            "n",
+            "0",
+        ])
+        rc2 = run_interactive_mode(
+            input_fn=lambda _p="": next(answers_part2),
+            print_fn=captured2.append,
+        )
+        self.assertEqual(rc2, 0)
+        self.assertIn("Kod dostępu: 42-ALFA", captured2)
+
+    def test_interactive_password_mismatch_retries(self):
+        """
+        Cel testu: Weryfikacja ponowienia monitu przy niezgodnym potwierdzeniu hasła w trybie ukrywania.
+        """
+        outputs: list[str] = []
+        answers = iter([
+            "1",
+            "1",
+            "Tekst nośny dla testu.",
+            "1",
+            "Sekretna wiadomość",
+            "HasloPierwsze",
+            "HasloInne",       # Niezgodne powtórzenie
+            "HasloPierwsze",   # Ponowna próba
+            "HasloPierwsze",
+            "2",               # Wyświetl na ekranie
+            "0",
+        ])
+        rc = run_interactive_mode(
+            input_fn=lambda _p="": next(answers),
+            print_fn=outputs.append,
+        )
+        self.assertEqual(rc, 0)
+        joined = "\n".join(outputs)
+        self.assertIn("Hasła nie są identyczne", joined)
+        self.assertIn("=== ZAMASKOWANY TEKST ===", joined)
+
+    def test_interactive_invalid_menu_choice_and_eof_exit(self):
+        """
+        Cel testu: Weryfikacja obsługi nieprawidłowej opcji menu oraz bezpiecznego wyjścia przy EOFError i Ctrl+C.
+        """
+        for exc_cls in (EOFError, KeyboardInterrupt):
+            outputs: list[str] = []
+            seq = iter(["99", "abc"])
+
+            def _fake_input(_prompt: str = "", s=seq, exc=exc_cls) -> str:
+                try:
+                    return next(s)
+                except StopIteration:
+                    raise exc()
+
+            rc = run_interactive_mode(input_fn=_fake_input, print_fn=outputs.append)
+            self.assertEqual(rc, 0)
+            joined = "\n".join(outputs)
+            self.assertIn("[BŁĄD]", joined)
+            self.assertIn("[ANULOWANO]", joined)
+
+    def test_interactive_help_and_demo_menu_options(self):
+        """
+        Cel testu: Weryfikacja opcji [3] Demo i [4] Krótka instrukcja obsługi w menu interaktywnym.
+        """
+        outputs: list[str] = []
+        answers = iter(["4", "3", "0"])
+        rc = run_interactive_mode(
+            input_fn=lambda _p="": next(answers),
+            print_fn=outputs.append,
+        )
+        self.assertEqual(rc, 0)
+        joined = "\n".join(outputs)
+        self.assertIn("KRÓTKA INSTRUKCJA OBSŁUGI STEGOCRYPT", joined)
+        self.assertIn("=== STEGOCRYPT: TRYB DEMO ===", joined)
+
+    def test_wrappers_and_privacy_hygiene(self):
+        """
+        Cel testu: Weryfikacja obecności skryptów startowych (.ps1, .sh), końców linii LF w stegocrypt.sh
+        oraz braku prywatnych nazw użytkownika lub lokalnych ścieżek w plikach repozytorium.
+        """
+        project_dir = os.path.dirname(os.path.abspath(__file__))
+        ps1_path = os.path.join(project_dir, "stegocrypt.ps1")
+        sh_path = os.path.join(project_dir, "stegocrypt.sh")
+        gitattr_path = os.path.join(project_dir, ".gitattributes")
+
+        self.assertTrue(os.path.isfile(ps1_path))
+        self.assertTrue(os.path.isfile(sh_path))
+        self.assertTrue(os.path.isfile(gitattr_path))
+
+        with open(sh_path, "rb") as f:
+            sh_bytes = f.read()
+        self.assertNotIn(b"\r\n", sh_bytes, "stegocrypt.sh musi mieć wyłącznie końce linii LF (bez CRLF)")
+        self.assertTrue(sh_bytes.startswith(b"#!/usr/bin/env bash\n"))
+
+        tracked_candidates = [
+            "cybersec.py",
+            "test_cybersec.py",
+            "README.md",
+            "stegocrypt.ps1",
+            "stegocrypt.sh",
+            ".gitattributes",
+        ]
+        user_token = getpass.getuser().strip()
+        path_regex = re.compile(
+            r"(?:[A-Za-z]:[/\\]" + "Users" + r"[/\\]|/(?:" + "home" + "|" + "Users" + r")/|App" + "Data)",
+            re.IGNORECASE,
+        )
+        for filename in tracked_candidates:
+            fpath = os.path.join(project_dir, filename)
+            with open(fpath, "r", encoding="utf-8") as f:
+                content = f.read()
+            if len(user_token) >= 3:
+                self.assertNotIn(
+                    user_token.lower(),
+                    content.lower(),
+                    f"Wykryto prywatną nazwę użytkownika systemowego w pliku {filename}",
+                )
+            match = path_regex.search(content)
+            self.assertIsNone(
+                match,
+                f"Wykryto lokalną ścieżkę systemową w pliku {filename}: {match.group(0) if match else ''}",
+            )
 
 
 if __name__ == "__main__":

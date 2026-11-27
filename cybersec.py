@@ -38,6 +38,7 @@ import unicodedata
 # wypisywania tekstu nośnego zawierającego ukryte znaki na terminalu Windows.
 if sys.platform == "win32":
     try:
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
@@ -294,9 +295,360 @@ def _get_password(args_password: str | None, prompt: str = "Wprowadź hasło: ")
     return pwd
 
 
+def _run_demo(print_fn=print) -> None:
+    """Wspólna procedura demonstracyjna używana przez CLI 'demo' oraz tryb interaktywny."""
+    print_fn("=== STEGOCRYPT: TRYB DEMO ===")
+    demo_carrier = "Spotkanie projektowe odbędzie się jutro o godzinie 10:00."
+    demo_secret = "Tajny token dostępowy do serwera C2: 9f8a-c142-b09e"
+    demo_pass = "MojeHaslo2026!"
+
+    print_fn(f"Oryginalny tekst nośny: {demo_carrier}")
+    stego = hide_secret(demo_carrier, demo_secret, demo_pass)
+    print_fn(f"Zamaskowany tekst (wizualnie identyczny): {stego}")
+    decrypted = extract_secret(stego, demo_pass)
+    print_fn(f"Odszyfrowana treść: {decrypted}")
+    print_fn("\nAby zobaczyć listę poleceń CLI, uruchom: python cybersec.py --help")
+
+
+def _normalize_user_path(raw_path: str) -> str:
+    """Usuwa BOM, białe znaki oraz opcjonalne cudzysłowy z podanej przez użytkownika ścieżki."""
+    cleaned = raw_path.lstrip("\ufeff").strip()
+    if len(cleaned) >= 2 and (
+        (cleaned[0] == '"' and cleaned[-1] == '"')
+        or (cleaned[0] == "'" and cleaned[-1] == "'")
+    ):
+        cleaned = cleaned[1:-1].strip()
+    return cleaned
+
+
+def _read_text_file_safe(raw_path: str) -> str:
+    """Bezpiecznie odczytuje plik tekstowy UTF-8, zgłaszając czytelny błąd ValueError."""
+    path = _normalize_user_path(raw_path)
+    if not path:
+        raise ValueError("Ścieżka do pliku nie może być pusta.")
+    if not os.path.exists(path):
+        raise ValueError(f"Plik '{path}' nie istnieje.")
+    if os.path.isdir(path):
+        raise ValueError(f"Podana ścieżka '{path}' jest folderem, a nie plikiem.")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError) as e:
+        raise ValueError(f"Nie można odczytać pliku '{path}': {e}")
+
+
+def _write_text_file_safe(raw_path: str, content: str) -> str:
+    """Bezpiecznie zapisuje treść UTF-8 do pliku, zwracając znormalizowaną ścieżkę."""
+    path = _normalize_user_path(raw_path)
+    if not path:
+        raise ValueError("Nazwa pliku wyjściowego nie może być pusta.")
+    if os.path.isdir(path):
+        raise ValueError(f"Podana ścieżka '{path}' jest folderem, a nie plikiem.")
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(content)
+    except (OSError, UnicodeDecodeError) as e:
+        raise ValueError(f"Nie można zapisać pliku '{path}': {e}")
+    return path
+
+
+def _read_interactive_password(
+    prompt: str,
+    input_fn=input,
+    getpass_fn=getpass.getpass,
+    is_tty: bool | None = None,
+) -> str:
+    """
+    Pobiera hasło w trybie interaktywnym:
+    - na prawdziwym terminalu (TTY) maskuje znaki przez getpass,
+    - przy potoku (pipe) lub w testach z własnym input_fn używa bezpiecznego odczytu linii.
+    """
+    if is_tty is None:
+        is_tty = (input_fn is input) and sys.stdin.isatty()
+    raw = getpass_fn(prompt) if is_tty else input_fn(prompt)
+    pwd = raw.lstrip("\ufeff").strip("\r\n")
+    if not pwd:
+        raise ValueError("Hasło nie może być puste.")
+    return pwd
+
+
+def _prompt_interactive_password_pair(
+    input_fn=input,
+    print_fn=print,
+    getpass_fn=getpass.getpass,
+) -> str | None:
+    """Pobiera hasło wraz z potwierdzeniem w trybie ukrywania (z możliwością ponowienia lub powrotu)."""
+    while True:
+        try:
+            pwd = _read_interactive_password(
+                "Podaj hasło szyfrujące (lub wpisz '0' aby wrócić): ",
+                input_fn=input_fn,
+                getpass_fn=getpass_fn,
+            )
+        except ValueError as e:
+            print_fn(f"[BŁĄD] {e} Spróbuj ponownie.")
+            continue
+
+        if pwd == "0":
+            return None
+
+        try:
+            confirm = _read_interactive_password(
+                "Powtórz hasło: ",
+                input_fn=input_fn,
+                getpass_fn=getpass_fn,
+            )
+        except ValueError as e:
+            print_fn(f"[BŁĄD] {e} Spróbuj ponownie.")
+            continue
+
+        if pwd != confirm:
+            print_fn("[BŁĄD] Hasła nie są identyczne. Spróbuj ponownie.")
+            continue
+        return pwd
+
+
+def _prompt_interactive_source(
+    label: str,
+    file_hint: str,
+    allow_blank_warning: str,
+    input_fn=input,
+    print_fn=print,
+    prefer_file: bool = False,
+) -> str | None:
+    """
+    Prowadzi użytkownika przez wybór źródła tekstu: wpisanie ręczne albo wczytanie z pliku.
+    Zwraca treść lub None, jeśli użytkownik wybierze powrót do menu [0].
+    """
+    while True:
+        print_fn(f"\n--- {label} ---")
+        if prefer_file:
+            print_fn(f"[1] Wczytaj z pliku (.txt) (zalecane, np. {file_hint})")
+            print_fn("[2] Wpisz lub wklej tekst bezpośrednio")
+        else:
+            print_fn("[1] Wpisz tekst bezpośrednio")
+            print_fn(f"[2] Wczytaj z pliku (.txt) (np. {file_hint})")
+        print_fn("[0] Powrót do menu głównego")
+
+        choice = input_fn("Twój wybór: ").lstrip("\ufeff").strip()
+        if choice == "0":
+            return None
+
+        direct_choice = "2" if prefer_file else "1"
+        file_choice = "1" if prefer_file else "2"
+
+        if choice == direct_choice:
+            while True:
+                text = input_fn(f"Wpisz treść ({label.lower()}) lub '0' aby wrócić: ")
+                if text.strip() == "0":
+                    break
+                if not text.strip():
+                    print_fn(f"[BŁĄD] {allow_blank_warning}")
+                    continue
+                return text
+        elif choice == file_choice:
+            while True:
+                raw_path = input_fn(f"Podaj ścieżkę do pliku (np. {file_hint}, lub '0' aby wrócić): ")
+                if raw_path.strip() == "0":
+                    break
+                try:
+                    content = _read_text_file_safe(raw_path)
+                except ValueError as e:
+                    print_fn(f"[BŁĄD] {e}")
+                    continue
+                if not content.strip():
+                    print_fn(f"[BŁĄD] {allow_blank_warning}")
+                    continue
+                return content
+        else:
+            print_fn(f"[BŁĄD] Nieprawidłowy wybór '{choice}'. Wpisz 1, 2 lub 0.")
+
+
+def _interactive_hide(input_fn=input, print_fn=print, getpass_fn=getpass.getpass) -> None:
+    """Krok po kroku: ukrywanie i szyfrowanie tajnej wiadomości."""
+    print_fn("\n==========================================")
+    print_fn(" KROK PO KROKU: UKRYWANIE WIADOMOŚCI")
+    print_fn("==========================================")
+
+    carrier = _prompt_interactive_source(
+        label="Krok 1/4: Tekst nośny (widoczny dla innych)",
+        file_hint="nosnik.txt",
+        allow_blank_warning="Tekst nośny nie może być pusty.",
+        input_fn=input_fn,
+        print_fn=print_fn,
+        prefer_file=False,
+    )
+    if carrier is None:
+        return
+
+    secret = _prompt_interactive_source(
+        label="Krok 2/4: Tajna wiadomość do ukrycia",
+        file_hint="tajne.txt",
+        allow_blank_warning="Tajna wiadomość nie może być pusta.",
+        input_fn=input_fn,
+        print_fn=print_fn,
+        prefer_file=False,
+    )
+    if secret is None:
+        return
+
+    print_fn("\n--- Krok 3/4: Ustalenie hasła ---")
+    password = _prompt_interactive_password_pair(
+        input_fn=input_fn,
+        print_fn=print_fn,
+        getpass_fn=getpass_fn,
+    )
+    if password is None:
+        return
+
+    try:
+        stego_text = hide_secret(carrier, secret, password)
+    except Exception as e:
+        print_fn(f"[BŁĄD] Ukrywanie nie powiodło się: {e}")
+        return
+
+    print_fn("\n--- Krok 4/4: Zapis lub wyświetlenie wyniku ---")
+    while True:
+        print_fn("[1] Zapisz do pliku (zalecane, np. wynik.txt)")
+        print_fn("[2] Wyświetl zamaskowany tekst na ekranie")
+        out_choice = input_fn("Twój wybór [1/2]: ").lstrip("\ufeff").strip()
+
+        if out_choice == "1":
+            raw_out = input_fn("Podaj nazwę pliku wyjściowego [Enter = wynik.txt]: ")
+            target_path = raw_out.strip() or "wynik.txt"
+            try:
+                saved_path = _write_text_file_safe(target_path, stego_text)
+            except ValueError as e:
+                print_fn(f"[BŁĄD] {e}")
+                continue
+            print_fn(f"\n[OK] Zamaskowany tekst pomyślnie zapisano do: {saved_path}")
+            print_fn("[WSKAZÓWKA] Wysyłaj ten plik jako załącznik, aby komunikatory nie usunęły niewidocznych znaków.")
+            return
+        if out_choice == "2":
+            print_fn("\n=== ZAMASKOWANY TEKST ===")
+            print_fn(stego_text)
+            print_fn("\n[WSKAZÓWKA] Kopiowanie przez niektóre komunikatory może usunąć znaki Zero-Width — najbezpieczniej zapisać wynik do pliku .txt.")
+            return
+        print_fn(f"[BŁĄD] Nieprawidłowy wybór '{out_choice}'. Wybierz 1 lub 2.")
+
+
+def _interactive_extract(input_fn=input, print_fn=print, getpass_fn=getpass.getpass) -> None:
+    """Krok po kroku: wyodrębnianie i odszyfrowywanie ukrytej wiadomości."""
+    print_fn("\n==========================================")
+    print_fn(" KROK PO KROKU: ODSZYFROWANIE WIADOMOŚCI")
+    print_fn("==========================================")
+
+    stego_text = _prompt_interactive_source(
+        label="Krok 1/3: Źródło zamaskowanego tekstu",
+        file_hint="wynik.txt",
+        allow_blank_warning="Zamaskowany tekst nie może być pusty.",
+        input_fn=input_fn,
+        print_fn=print_fn,
+        prefer_file=True,
+    )
+    if stego_text is None:
+        return
+
+    print_fn("\n--- Krok 2/3: Hasło deszyfrujące ---")
+    while True:
+        try:
+            password = _read_interactive_password(
+                "Podaj hasło deszyfrujące (lub wpisz '0' aby wrócić): ",
+                input_fn=input_fn,
+                getpass_fn=getpass_fn,
+            )
+        except ValueError as e:
+            print_fn(f"[BŁĄD] {e} Spróbuj ponownie.")
+            continue
+        if password == "0":
+            return
+        break
+
+    print_fn("\n--- Krok 3/3: Wynik deszyfrowania ---")
+    try:
+        secret = extract_secret(stego_text, password)
+    except Exception as e:
+        print_fn(f"[BŁĄD] Deszyfrowanie nie powiodło się: {e}")
+        return
+
+    print_fn("\n=== ODSZYFROWANA WIADOMOŚĆ ===")
+    print_fn(secret)
+
+    save_ans = input_fn("\nCzy zapisać odszyfrowaną wiadomość do pliku? [t/N]: ").lstrip("\ufeff").strip().lower()
+    if save_ans in ("t", "tak", "y", "yes"):
+        while True:
+            raw_out = input_fn("Podaj nazwę pliku wyjściowego [Enter = odszyfrowana.txt]: ")
+            target_path = raw_out.strip() or "odszyfrowana.txt"
+            try:
+                saved_path = _write_text_file_safe(target_path, secret)
+            except ValueError as e:
+                print_fn(f"[BŁĄD] {e}")
+                continue
+            print_fn(f"[OK] Odszyfrowaną treść zapisano do: {saved_path}")
+            break
+
+
+def _print_interactive_guide(print_fn=print) -> None:
+    """Wyświetla prostą instrukcję obsługi dla osób nietechnicznych."""
+    print_fn("\n=== KRÓTKA INSTRUKCJA OBSŁUGI STEGOCRYPT ===")
+    print_fn("1. Program ukrywa zaszyfrowaną wiadomość wewnątrz zwykłego tekstu (np. e-maila).")
+    print_fn("2. Gołym okiem tekst wygląda identycznie, a odczyt wymaga poprawnego hasła.")
+    print_fn("3. Aby ukryć wiadomość, wybierz [1] w menu głównym i postępuj według kroków na ekranie.")
+    print_fn("4. Najbezpieczniej zapisywać wynik do pliku .txt i przesyłać go jako załącznik")
+    print_fn("   (komunikatory typu Messenger, Slack lub Discord mogą usuwać niewidoczne znaki).")
+    print_fn("5. Aby odczytać wiadomość z otrzymanego pliku, wybierz [2] w menu głównym.")
+
+
+def run_interactive_mode(input_fn=input, print_fn=print, getpass_fn=getpass.getpass) -> int:
+    """
+    Przyjazne, interaktywne menu konsolowe StegoCrypt dla użytkowników nietechnicznych.
+    Zwraca kod wyjścia (0 przy poprawnym wyjściu lub przerwaniu Ctrl+C / EOF).
+    """
+    print_fn("====================================================")
+    print_fn("   StegoCrypt - Bezpieczne Ukrywanie Wiadomości")
+    print_fn("====================================================")
+    print_fn("Ukryj i zaszyfruj poufną wiadomość wewnątrz zwykłego tekstu.")
+
+    try:
+        while True:
+            print_fn("\n--- MENU GŁÓWNE ---")
+            print_fn("[1] Ukryj i zaszyfruj tajną wiadomość")
+            print_fn("[2] Wyodrębnij i odszyfruj ukrytą wiadomość")
+            print_fn("[3] Pokaz działania (Demo)")
+            print_fn("[4] Krótka instrukcja obsługi")
+            print_fn("[0] Zakończ program")
+
+            choice = input_fn("\nWybierz opcję [0-4]: ").lstrip("\ufeff").strip()
+            if choice == "1":
+                _interactive_hide(input_fn=input_fn, print_fn=print_fn, getpass_fn=getpass_fn)
+            elif choice == "2":
+                _interactive_extract(input_fn=input_fn, print_fn=print_fn, getpass_fn=getpass_fn)
+            elif choice == "3":
+                print_fn("")
+                _run_demo(print_fn=print_fn)
+            elif choice == "4":
+                _print_interactive_guide(print_fn=print_fn)
+            elif choice == "0":
+                print_fn("Do widzenia!")
+                return 0
+            else:
+                print_fn(f"[BŁĄD] Nieprawidłowy wybór '{choice}'. Wpisz cyfrę od 0 do 4.")
+    except (KeyboardInterrupt, EOFError):
+        print_fn("\n[ANULOWANO] Zakończono tryb interaktywny.")
+        return 0
+
+
 def main():
     parser = argparse.ArgumentParser(
-        description="StegoCrypt: Uwierzytelnione szyfrowanie i steganografia w znakach Zero-Width Unicode."
+        description="StegoCrypt: Uwierzytelnione szyfrowanie i steganografia w znakach Zero-Width Unicode.",
+        epilog="Przyjazny tryb interaktywny (krok po kroku): python cybersec.py --interactive",
+    )
+    parser.add_argument(
+        "-I",
+        "--interactive",
+        "--menu",
+        action="store_true",
+        help="Uruchom przyjazny tryb interaktywny (menu krok po kroku)",
     )
     subparsers = parser.add_subparsers(dest="command", help="Dostępne polecenia: hide, extract, demo")
 
@@ -329,6 +681,9 @@ def main():
     subparsers.add_parser("demo", help="Uruchom wbudowany pokaz działania")
 
     args = parser.parse_args()
+
+    if args.interactive:
+        sys.exit(run_interactive_mode())
 
     # Domyślne zachowanie: brak podkomendy wyświetla pomoc i kończy działanie kodem 0
     if not args.command:
@@ -418,17 +773,7 @@ def main():
             print(secret)
 
     elif args.command == "demo":
-        print("=== STEGOCRYPT: TRYB DEMO ===")
-        demo_carrier = "Spotkanie projektowe odbędzie się jutro o godzinie 10:00."
-        demo_secret = "Tajny token dostępowy do serwera C2: 9f8a-c142-b09e"
-        demo_pass = "MojeHaslo2026!"
-
-        print(f"Oryginalny tekst nośny: {demo_carrier}")
-        stego = hide_secret(demo_carrier, demo_secret, demo_pass)
-        print(f"Zamaskowany tekst (wizualnie identyczny): {stego}")
-        decrypted = extract_secret(stego, demo_pass)
-        print(f"Odszyfrowana treść: {decrypted}")
-        print("\nAby zobaczyć listę poleceń CLI, uruchom: python cybersec.py --help")
+        _run_demo()
 
     else:
         parser.print_help()
