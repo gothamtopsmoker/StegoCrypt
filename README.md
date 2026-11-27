@@ -30,15 +30,15 @@ chmod +x stegocrypt.sh
 Program zawiera gotowe skrypty startowe (`stegocrypt.ps1` dla Windows oraz `stegocrypt.sh` dla Linux/macOS), które automatycznie wykrywają Pythona 3.10+ i uruchomione bez argumentów otwierają **przyjazne menu krok po kroku** (z argumentami działają tak samo jak `cybersec.py`).
 
 #### Windows (PowerShell)
-1. Jednorazowo zezwól na uruchamianie lokalnych skryptów (jeśli system je blokuje):
+1. Jeśli system blokuje lokalne skrypty, zezwól jednorazowo na ich uruchamianie:
    ```powershell
    Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
    ```
-2. Uruchom program bezpośrednio z folderu projektu:
+2. Po zmianie ustawień uruchom program bezpośrednio z folderu projektu:
    ```powershell
    .\stegocrypt.ps1
    ```
-3. *(Opcjonalnie)* Dodaj globalny alias `stegocrypt` do swojego profilu PowerShell (`$PROFILE`), aby uruchamiać program z dowolnego miejsca jednym słowem `stegocrypt` (przy założeniu folderu `$HOME\StegoCrypt` lub `<ścieżka-do-projektu>`):
+3. *(Opcjonalnie)* Aby uruchamiać program z dowolnego miejsca jednym słowem `stegocrypt`, dodaj globalny alias do swojego profilu PowerShell (`$PROFILE`), wskazując folder `$HOME\StegoCrypt` lub `<ścieżka-do-projektu>`:
    ```powershell
    if (!(Test-Path $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force }
    Add-Content -Path $PROFILE -Value "`nfunction stegocrypt { & `"`$HOME\StegoCrypt\stegocrypt.ps1`" @args }"
@@ -258,9 +258,9 @@ python3 -m unittest -v test_cybersec.py
    - **Pełny cykl end-to-end:** Bezstratne szyfrowanie i odzyskanie tekstu (`test_correct_roundtrip`).
    - **Zasada Kerckhoffsa:** Niemożność odszyfrowania przy użyciu nieprawidłowego hasła (`test_wrong_password_rejected`).
    - **Bezpieczeństwo semantyczne IND-CPA:** Unikalność losowej soli CSPRNG (16B) i nonce CSPRNG (16B) (`test_ind_cpa_semantic_security`).
-   - **Integralność IND-CCA2 (Bit-Flipping):** Natychmiastowe odrzucenie manipulacji bitowej w szyfrogramie (`test_tamper_ciphertext_bit_flipping_rejected`).
-   - **Integralność nagłówka:** Odrzucenie modyfikacji nonce (`test_tamper_nonce_rejected`), soli (`test_tamper_salt_rejected`) oraz tagu HMAC (`test_tamper_tag_rejected`).
-   - **Binarne odwzorowanie Zero-Width:** Odporność i bijekcja losowych 100 bajtów CSPRNG (`test_zero_width_bit_integrity`).
+   - **Integralność IND-CCA2 (Bit-Flipping):** Bit-flipping w szyfrogramie jest natychmiast odrzucany (`test_tamper_ciphertext_bit_flipping_rejected`).
+   - **Integralność nagłówka:** Osobne testy modyfikują nonce (`test_tamper_nonce_rejected`), sól (`test_tamper_salt_rejected`) i tag HMAC (`test_tamper_tag_rejected`); każda zmiana zostaje odrzucona.
+   - **Binarne odwzorowanie Zero-Width:** Bijekcja sprawdzona na 100 losowych bajtach CSPRNG (`test_zero_width_bit_integrity`).
    - **Spójność ramki bitowej:** Odrzucenie strumienia o długości niebędącej wielokrotnością 8 (`test_invalid_zero_width_stream_rejected`).
    - **Walidacja danych wejściowych:** Odrzucenie pustych parametrów hasła, nośnika i sekretu (`test_empty_inputs_rejected`).
    - **Złożone sekwencje UTF-8:** Pełne wsparcie dla 4-bajtowych emoji, diakrytyków i wielolinijkowych tekstów (`test_multiline_and_unicode_secrets`).
@@ -336,3 +336,8 @@ python3 -m unittest -v test_cybersec.py
 1. **Omijanie cenzury i systemów DLP (Data Loss Prevention):** Tekst przesyłany jest otwartym kanałem, nie wzbudzając podejrzeń filtrów treści.
 2. **Kryptograficzny znak wodny:** Niewidoczne podpisywanie poufnych dokumentów cyfrowych w celu śledzenia wycieków.
 3. **Ukryte kanały komunikacji (Covert Channels):** Bezpieczna transmisja kluczy lub tokenów C2.
+
+---
+
+Projekt został zweryfikowany, zatwierdzony i zaimplementowany przeze mnie, z wykorzystaniem Gemini Argon 4
+
