@@ -725,6 +725,26 @@ class TestStegoCryptInteractive(unittest.TestCase):
                 rc2 = run_interactive_mode(input_fn=lambda _p="": next(ans2), print_fn=out2.append)
                 self.assertEqual(rc2, 0)
                 self.assertIn(secret_msg, out2)
+
+                # 3) Ukrycie z test.txt + tajne.txt do wynik.txt, a następnie omyłkowe podanie test.txt/tajne.txt w Odszyfruj
+                test_in = os.path.join(tmpdir, "test.txt")
+                tajne_in = os.path.join(tmpdir, "tajne.txt")
+                with open(test_in, "w", encoding="utf-8") as f:
+                    f.write("Zwykly tekst z pliku test.")
+                with open(tajne_in, "w", encoding="utf-8") as f:
+                    f.write(secret_msg)
+
+                out3: list[str] = []
+                ans3 = iter([
+                    "1", "2", test_in, "2", tajne_in, pwd, pwd, "1", "",
+                    "2", "1", tajne_in, pwd, "n",
+                    "2", "1", test_in, pwd, "n",
+                    "0",
+                ])
+                rc3 = run_interactive_mode(input_fn=lambda _p="": next(ans3), print_fn=out3.append)
+                self.assertEqual(rc3, 0)
+                self.assertEqual(out3.count(secret_msg), 2)
+                self.assertTrue(any("automatycznie wczytano zaszyfrowany plik wyjściowy" in line for line in out3))
             finally:
                 os.chdir(old_cwd)
 

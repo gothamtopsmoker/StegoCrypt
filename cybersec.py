@@ -58,6 +58,8 @@ NONCE_SIZE = 16  # 128 bitów losowego wektora nonce dla trybu licznika CTR - gw
 TAG_SIZE = 32    # 256 bitów sygnatury HMAC-SHA256 - gwarancja integralności kryptograficznej
 HEADER_SIZE = SALT_SIZE + NONCE_SIZE + TAG_SIZE  # Stały nagłówek = 64 bajty (512 bitów w znakach ZW)
 
+_LAST_STEGO_FILE: str | None = None
+
 
 def _derive_keys(password: str, salt: bytes) -> tuple[bytes, bytes]:
     """
@@ -410,6 +412,29 @@ def _prompt_interactive_password_pair(
         return pwd
 
 
+def _resolve_extract_file_fallback(
+    raw_path: str, content: str, file_hint: str, prefer_file: bool, print_fn
+) -> str:
+    """Gdy w trybie odczytu wskazano zwykły plik wejściowy bez szyfrogramu, próbuje wczytać plik wynikowy."""
+    if not prefer_file or ZW_DELIM in content:
+        return content
+    candidates: list[str] = []
+    for cand in (_LAST_STEGO_FILE, file_hint):
+        if cand and cand not in candidates and os.path.isfile(cand):
+            candidates.append(cand)
+    for cand in candidates:
+        try:
+            cand_content = _read_text_file_safe(cand)
+        except ValueError:
+            continue
+        if ZW_DELIM in cand_content:
+            print_fn(
+                f"[INFO] Plik '{raw_path}' to oryginalny plik wejściowy bez szyfrogramu — automatycznie wczytano zaszyfrowany plik wyjściowy '{cand}'."
+            )
+            return cand_content
+    return content
+
+
 def _prompt_interactive_source(
     label: str,
     file_hint: str,
@@ -443,7 +468,7 @@ def _prompt_interactive_source(
                 if not content.strip():
                     print_fn(f"[BŁĄD] {allow_blank_warning}")
                     continue
-                return content
+                return _resolve_extract_file_fallback(norm_choice_path, content, file_hint, prefer_file, print_fn)
             except ValueError as e:
                 print_fn(f"[BŁĄD] {e}")
                 continue
@@ -470,7 +495,7 @@ def _prompt_interactive_source(
                         if not content.strip():
                             print_fn(f"[BŁĄD] {allow_blank_warning}")
                             continue
-                        return content
+                        return _resolve_extract_file_fallback(norm_text_path, content, file_hint, prefer_file, print_fn)
                     if prefer_file:
                         if os.path.isfile(file_hint):
                             try:
@@ -510,7 +535,7 @@ def _prompt_interactive_source(
                 if not content.strip():
                     print_fn(f"[BŁĄD] {allow_blank_warning}")
                     continue
-                return content
+                return _resolve_extract_file_fallback(raw_path, content, file_hint, prefer_file, print_fn)
         else:
             print_fn(f"[BŁĄD] Nieprawidłowy wybór '{choice}'. Wpisz 1, 2 lub 0.")
 
@@ -572,7 +597,10 @@ def _interactive_hide(input_fn=input, print_fn=print, getpass_fn=getpass.getpass
             except ValueError as e:
                 print_fn(f"[BŁĄD] {e}")
                 continue
-            print_fn(f"\n[OK] Zamaskowany tekst pomyślnie zapisano do: {saved_path}")
+            global _LAST_STEGO_FILE
+            _LAST_STEGO_FILE = os.path.abspath(saved_path)
+            print_fn(f"\n[OK] Zamaskowany tekst pomyślnie zapisano do pliku: {saved_path} ({_LAST_STEGO_FILE})")
+            print_fn("[WSKAZÓWKA] Aby odszyfrować, w menu [2] wskaż ten plik wyjściowy (lub naciśnij sam Enter dla wynik.txt).")
             print_fn("[WSKAZÓWKA] Wysyłaj ten plik jako załącznik, aby komunikatory nie usunęły niewidocznych znaków.")
             return
         if out_choice == "2":
