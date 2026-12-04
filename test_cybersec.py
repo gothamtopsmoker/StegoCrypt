@@ -2,7 +2,7 @@
 Zestaw testów bezpieczeństwa i poprawności kryptograficznej dla StegoCrypt.
 
 ARCHITEKTURA TESTÓW I GWARANCJE BEZPIECZEŃSTWA:
-Zestaw testów dzieli się na dwa główne moduły testowe:
+Zestaw testów dzieli się na trzy główne moduły testowe:
 1. TestStegoCryptSecurity (Testy jednostkowe i odporności kryptograficznej):
    - Weryfikacja Zasady Kerckhoffsa (bezpieczeństwo przy jawnym algorytmie).
    - Ochrona integralności IND-CCA2 (tamper resistance / bit-flipping) z weryfikacją HMAC w stałym czasie.
@@ -16,6 +16,12 @@ Zestaw testów dzieli się na dwa główne moduły testowe:
    - Weryfikacja cyklu I/O w izolowanych procesach potomnych.
    - Obsługa wzajemnie wykluczających się flag (mutually exclusive groups).
    - Standaryzacja kodów wyjścia (exit code 0 = sukces, 1 = błąd domenowy, 2 = błąd składni CLI).
+   - Walidacja pustych łańcuchów znaków (-c "", -s "", -t "") oraz stripowanie UTF-8 BOM z plików -sf.
+3. TestStegoCryptInteractive (Testy trybu interaktywnego, skryptów startowych i higieny):
+   - Weryfikacja pełnych przebiegów E2E menu krok po kroku (--interactive / -I / --menu).
+   - Obsługa błędów (złe hasło, brakujący plik, niezgodne powtórzenie hasła, EOFError / KeyboardInterrupt).
+   - Odporność UX (domyślny Enter = wynik.txt, priorytet opcji menu 1/2 nad plikami w CWD, odzysk z _LAST_STEGO_FILE).
+   - Weryfikacja skryptów startowych (.ps1 / .sh LF) i braku prywatnych danych w plikach repozytorium.
 """
 
 import getpass
@@ -28,6 +34,7 @@ import tempfile
 import unicodedata
 import unittest
 
+import cybersec
 from cybersec import (
     HEADER_SIZE,
     NONCE_SIZE,
@@ -276,8 +283,8 @@ class TestStegoCryptSecurity(unittest.TestCase):
         """
         Cel testu: Poprawna obsługa tekstu nośnego składającego się z dokładnie jednego słowa (brak spacji).
         Chroni przed: Błędem podziału nośnika split(' ', 1), który w pierwotnej wersji zakładał co najmniej 2 słowa.
-        Metoda weryfikacji: Dla nośnika bez spacji ładunek jest bezpiecznie doklejany na końcu słowa
-        i w 100% bezbłędnie odzyskiwany.
+        Metoda weryfikacji: Dla nośnika jednowyrazowego (> 1 znak) ładunek jest wstrzykiwany po pierwszym znaku słowa
+        (a dla nośnika 1-znakowego doklejany na końcu) i w 100% bezbłędnie odzyskiwany.
         """
         stego = hide_secret("PojedynczeSlowo", self.secret, self.password)
         self.assertTrue(stego.startswith("P" + ZW_DELIM))
@@ -304,6 +311,22 @@ class TestStegoCryptSecurity(unittest.TestCase):
         """
         with self.assertRaises(ValueError):
             zero_width_to_bytes("Zwykły tekst bez znaków zero-width")
+
+    def test_extract_secret_bit_truncated_payload_rejected(self):
+        """
+        Cel testu: Wykrywanie ucięcia pojedynczych bitów (>= 512 bitów, ale % 8 != 0) w extract_secret.
+        Chroni przed: Mylącym komunikatem o pustym ładunku zamiast błędu uszkodzenia strumienia bitowego.
+        Metoda weryfikacji: Usunięcie 1 bitu z poprawnego segmentu wywołuje ValueError z komunikatem
+        o liczbie bitów niepodzielnej przez 8.
+        """
+        stego = hide_secret(self.carrier, self.secret, self.password)
+        parts = stego.split(ZW_DELIM)
+        self.assertGreaterEqual(len(parts), 3)
+        parts[1] = parts[1][:-1]
+        truncated_stego = ZW_DELIM.join(parts)
+        with self.assertRaises(ValueError) as ctx:
+            extract_secret(truncated_stego, self.password)
+        self.assertIn("nie dzieli się przez 8", str(ctx.exception))
 
 
 class TestStegoCryptCLI(unittest.TestCase):
@@ -434,6 +457,62 @@ class TestStegoCryptCLI(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         output = res.stderr + res.stdout
         self.assertIn("[BŁĄD]", output)
+
+    def test_cli_empty_string_args_reach_validation(self):
+        """
+        Cel testu: Weryfikacja, że jawne puste ciągi znaków (-c "", -s "", -t "") trafiają do walidacji wartości.
+        Chroni przed: Mylącym komunikatem o braku flagi zamiast błędu walidacji pustego wejścia.
+        Metoda weryfikacji: Każda z komend kończy się kodem 1 z komunikatem [BŁĄD] właściwym dla pustej wartości.
+        """
+        res_c = self._run_cmd(["hide", "-c", "", "-s", "secret", "-p", "pass123"])
+        self.assertEqual(res_c.returncode, 1)
+        out_c = res_c.stderr + res_c.stdout
+        self.assertIn("Tekst nośny nie może być pusty", out_c)
+        self.assertNotIn("Podaj tekst nośny za pomocą -c lub -cf", out_c)
+
+        res_s = self._run_cmd(["hide", "-c", "carrier text", "-s", "", "-p", "pass123"])
+        self.assertEqual(res_s.returncode, 1)
+        out_s = res_s.stderr + res_s.stdout
+        self.assertIn("Tajna wiadomość do ukrycia nie może być pusta", out_s)
+        self.assertNotIn("Podaj tajną wiadomość za pomocą -s lub -sf", out_s)
+
+        res_t = self._run_cmd(["extract", "-t", "", "-p", "pass123"])
+        self.assertEqual(res_t.returncode, 1)
+        out_t = res_t.stderr + res_t.stdout
+        self.assertIn("nie znaleziono poprawnych znaczników StegoCrypt", out_t)
+        self.assertNotIn("Podaj tekst wejściowy za pomocą -t lub -i", out_t)
+
+    def test_cli_hide_secret_file_strips_utf8_bom(self):
+        """
+        Cel testu: Usuwanie znacznika UTF-8 BOM (\\ufeff) przy wczytywaniu tajnej wiadomości z pliku (-sf).
+        Chroni przed: Przenikaniem znaku BOM z plików utworzonych w Windows PowerShell 5.1 (Set-Content -Encoding utf8).
+        Metoda weryfikacji: Odszyfrowana treść nie zawiera wiodącego znaku \\ufeff.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            carrier_file = os.path.join(tmpdir, "carrier.txt")
+            secret_file = os.path.join(tmpdir, "secret_bom.txt")
+            stego_file = os.path.join(tmpdir, "stego.txt")
+            extracted_file = os.path.join(tmpdir, "out.txt")
+
+            with open(carrier_file, "w", encoding="utf-8") as f:
+                f.write("Zwykły tekst nośny do testu BOM.")
+            with open(secret_file, "w", encoding="utf-8-sig") as f:
+                f.write("Sekret z pliku PowerShell BOM")
+
+            res_hide = self._run_cmd([
+                "hide", "-cf", carrier_file, "-sf", secret_file, "-p", "BomPass!2026", "-o", stego_file
+            ])
+            self.assertEqual(res_hide.returncode, 0, msg=res_hide.stderr + res_hide.stdout)
+
+            res_ext = self._run_cmd([
+                "extract", "-i", stego_file, "-p", "BomPass!2026", "-o", extracted_file
+            ])
+            self.assertEqual(res_ext.returncode, 0, msg=res_ext.stderr + res_ext.stdout)
+
+            with open(extracted_file, "r", encoding="utf-8") as f:
+                recovered = f.read()
+            self.assertEqual(recovered, "Sekret z pliku PowerShell BOM")
+            self.assertFalse(recovered.startswith("\ufeff"))
 
 
 class TestStegoCryptInteractive(unittest.TestCase):
@@ -675,6 +754,7 @@ class TestStegoCryptInteractive(unittest.TestCase):
             "stegocrypt.ps1",
             "stegocrypt.sh",
             ".gitattributes",
+            ".gitignore",
         ]
         user_token = getpass.getuser().strip()
         path_regex = re.compile(
@@ -746,6 +826,111 @@ class TestStegoCryptInteractive(unittest.TestCase):
                 self.assertEqual(out3.count(secret_msg), 2)
                 self.assertTrue(any("automatycznie wczytano zaszyfrowany plik wyjściowy" in line for line in out3))
             finally:
+                os.chdir(old_cwd)
+
+    def test_interactive_menu_choice_prioritized_over_cwd_files_named_1_or_2(self):
+        """
+        Cel testu: Weryfikacja priorytetu opcji menu ('1' i '2') nad plikami o nazwie '1' lub '2' w CWD.
+        Chroni przed: Przejęciem wyboru opcji menu przez przypadek istniejącego pliku lokalnego o nazwie '1' lub '2'.
+        Metoda weryfikacji: Mimo obecności plików '1' i '2' w katalogu roboczym wybór '1' i '2' uruchamia
+        właściwe opcje menu zamiast wczytywać zawartość tych plików.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with open(os.path.join(tmpdir, "1"), "w", encoding="utf-8") as f:
+                f.write("Falszywy plik o nazwie 1")
+            with open(os.path.join(tmpdir, "2"), "w", encoding="utf-8") as f:
+                f.write("Falszywy plik o nazwie 2")
+
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(tmpdir)
+                out_hide: list[str] = []
+                ans_hide = iter([
+                    "1",
+                    "1",
+                    "Nośnik wpisany mimo pliku 1.",
+                    "1",
+                    "Sekret wpisany mimo pliku 1.",
+                    "HasloPriorytet!2026",
+                    "HasloPriorytet!2026",
+                    "2",
+                    "0",
+                ])
+                rc_hide = run_interactive_mode(input_fn=lambda _p="": next(ans_hide), print_fn=out_hide.append)
+                self.assertEqual(rc_hide, 0)
+                marker_idx = out_hide.index("\n=== ZAMASKOWANY TEKST ===")
+                stego_text = out_hide[marker_idx + 1]
+                self.assertTrue(stego_text.startswith("Nośnik " + ZW_DELIM))
+                self.assertTrue(stego_text.endswith("wpisany mimo pliku 1."))
+                self.assertNotIn("Falszywy plik", stego_text)
+
+                stego_file = os.path.join(tmpdir, "stego_ok.txt")
+                with open(stego_file, "w", encoding="utf-8") as f:
+                    f.write(stego_text)
+
+                out_ext: list[str] = []
+                ans_ext = iter([
+                    "2",
+                    "2",          # Opcja [2] wklej bezpośrednio (mimo pliku '2' w CWD)
+                    stego_text,
+                    "HasloPriorytet!2026",
+                    "n",
+                    "2",
+                    "1",          # Opcja [1] wczytaj z pliku (mimo pliku '1' w CWD)
+                    stego_file,
+                    "HasloPriorytet!2026",
+                    "n",
+                    "0",
+                ])
+                rc_ext = run_interactive_mode(input_fn=lambda _p="": next(ans_ext), print_fn=out_ext.append)
+                self.assertEqual(rc_ext, 0)
+                self.assertEqual(out_ext.count("Sekret wpisany mimo pliku 1."), 2)
+            finally:
+                os.chdir(old_cwd)
+
+    def test_interactive_secret_file_strips_utf8_bom_and_paste_recovery_uses_last_file(self):
+        """
+        Cel testu: Weryfikacja usuwania UTF-8 BOM przy wczytywaniu pliku w trybie interaktywnym oraz
+        odzyskiwania steganogramu z _LAST_STEGO_FILE przy wklejeniu tekstu pozbawionego znaków Zero-Width.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            carrier_file = os.path.join(tmpdir, "nosnik_bom.txt")
+            secret_file = os.path.join(tmpdir, "sekret_bom.txt")
+            custom_stego = os.path.join(tmpdir, "moj_steganogram.txt")
+
+            carrier_visible = "Raport dzienny bez podejrzanych znakow."
+            secret_msg = "Tajny tekst bez BOM!"
+            pwd = "HasloBomInteraktywne!2026"
+
+            with open(carrier_file, "w", encoding="utf-8-sig") as f:
+                f.write(carrier_visible)
+            with open(secret_file, "w", encoding="utf-8-sig") as f:
+                f.write(secret_msg)
+
+            old_cwd = os.getcwd()
+            old_last = cybersec._LAST_STEGO_FILE
+            try:
+                os.chdir(tmpdir)
+                out: list[str] = []
+                ans = iter([
+                    "1",
+                    "2", carrier_file,
+                    "2", secret_file,
+                    pwd, pwd,
+                    "1", custom_stego,
+                    "2",
+                    "2", carrier_visible,  # Symulacja wklejenia z konsoli (bez znaków ZW) przy braku wynik.txt
+                    pwd,
+                    "n",
+                    "0",
+                ])
+                rc = run_interactive_mode(input_fn=lambda _p="": next(ans), print_fn=out.append)
+                self.assertEqual(rc, 0)
+                self.assertIn(secret_msg, out)
+                self.assertFalse(any(line.startswith("\ufeff") for line in out))
+                self.assertTrue(any("automatycznie wczytano pełny steganogram" in line for line in out))
+            finally:
+                cybersec._LAST_STEGO_FILE = old_last
                 os.chdir(old_cwd)
 
 

@@ -107,7 +107,7 @@ Projekt został zaprojektowany zgodnie z **Zasadą Kerckhoffsa** – bezpieczeń
   - Bit `1` -> `\u200c` (Zero-Width Non-Joiner)
   - Separator ramki -> `\u200d` (Zero-Width Joiner, `ZW_DELIM`)
 - **Odporność na ligatury ZWJ/ZWNJ i sekwencje emoji:** Algorytm ekstrakcji w `extract_secret` dzieli tekst według separatorów `\u200d` i selekcjonuje wyłącznie te segmenty, w których liczba bitów wynosi co najmniej 512 (`HEADER_SIZE * 8`) oraz jest podzielna przez 8 (`len(bits) % 8 == 0`). Dzięki temu steganogram pozostaje w pełni odporny na kolizje ze znakami ZWJ/ZWNJ występującymi naturalnie w pismach semickich (arabski, hebrajski), indyjskich (dewanagari) oraz w złożonych sekwencjach emoji (np. programistka 👩‍💻 czy symbole rodzinne).
-- **Bezpieczna iniekcja i nośniki brzegowe:** Ładunek wstrzykiwany jest za pierwszym słowem tekstu nośnego, co zabezpiecza go przed usunięciem przez edytory automatycznie obcinające spacje początkowe/końcowe (trimming). Obsługiwane są nośniki jednowyrazowe (doklejenie na końcu) oraz automatyczne stripowanie znacznika UTF-8 BOM (`\ufeff`).
+- **Bezpieczna iniekcja i nośniki brzegowe:** Ładunek wstrzykiwany jest za pierwszym słowem tekstu nośnego, co zabezpiecza go przed usunięciem przez edytory automatycznie obcinające spacje początkowe/końcowe (trimming). Obsługiwane są nośniki jednowyrazowe (wstrzyknięcie po pierwszym znaku słowa dla wyrazów >1-znakowych, doklejenie na końcu dla nośników 1-znakowych) oraz automatyczne stripowanie znacznika UTF-8 BOM (`\ufeff`).
 - **Współczynnik ekspansji tekstu:**
   - 1 bajt tajnych danych = 8 bitów = 8 znaków zero-width = 24 bajty w formacie UTF-8.
   - Stały nagłówek kryptograficzny: 64 bajty (sól 16B + nonce 16B + tag HMAC 32B) = 512 bitów = 1 536 bajtów w UTF-8.
@@ -237,7 +237,7 @@ python3 cybersec.py demo
 
 ## 🧪 Testy Bezpieczeństwa
 
-Projekt zawiera wbudowany zestaw 33 rygorystycznych testów jednostkowych i integracyjnych weryfikujących poprawność kryptograficzną, integralność danych, tryb interaktywny, skrypty startowe oraz odporność na ataki:
+Projekt zawiera wbudowany zestaw 39 rygorystycznych testów jednostkowych i integracyjnych weryfikujących poprawność kryptograficzną, integralność danych, tryb interaktywny, skrypty startowe oraz odporność na ataki:
 
 **Windows (PowerShell):**
 ```powershell
@@ -253,15 +253,15 @@ python3 -m unittest test_cybersec.py
 python3 -m unittest -v test_cybersec.py
 ```
 
-### Zakres weryfikacji testów (33/33):
-1. **Moduł kryptograficzno-jednostkowy (`TestStegoCryptSecurity` – 19 testów):**
+### Zakres weryfikacji testów (39/39):
+1. **Moduł kryptograficzno-jednostkowy (`TestStegoCryptSecurity` – 20 testów):**
    - **Pełny cykl end-to-end:** Bezstratne szyfrowanie i odzyskanie tekstu (`test_correct_roundtrip`).
    - **Zasada Kerckhoffsa:** Niemożność odszyfrowania przy użyciu nieprawidłowego hasła (`test_wrong_password_rejected`).
    - **Bezpieczeństwo semantyczne IND-CPA:** Unikalność losowej soli CSPRNG (16B) i nonce CSPRNG (16B) (`test_ind_cpa_semantic_security`).
    - **Integralność IND-CCA2 (Bit-Flipping):** Bit-flipping w szyfrogramie jest natychmiast odrzucany (`test_tamper_ciphertext_bit_flipping_rejected`).
    - **Integralność nagłówka:** Osobne testy modyfikują nonce (`test_tamper_nonce_rejected`), sól (`test_tamper_salt_rejected`) i tag HMAC (`test_tamper_tag_rejected`); każda zmiana zostaje odrzucona.
    - **Binarne odwzorowanie Zero-Width:** Bijekcja sprawdzona na 100 losowych bajtach CSPRNG (`test_zero_width_bit_integrity`).
-   - **Spójność ramki bitowej:** Odrzucenie strumienia o długości niebędącej wielokrotnością 8 (`test_invalid_zero_width_stream_rejected`).
+   - **Spójność ramki bitowej:** Odrzucenie strumienia o długości niebędącej wielokrotnością 8 (`test_invalid_zero_width_stream_rejected`) oraz wykrywanie ucięcia pojedynczych bitów w `extract_secret` (`test_extract_secret_bit_truncated_payload_rejected`).
    - **Walidacja danych wejściowych:** Odrzucenie pustych parametrów hasła, nośnika i sekretu (`test_empty_inputs_rejected`).
    - **Złożone sekwencje UTF-8:** Pełne wsparcie dla 4-bajtowych emoji, diakrytyków i wielolinijkowych tekstów (`test_multiline_and_unicode_secrets`).
    - **Normalizacja haseł Unicode (NFKC):** Odporność na różnice kompozycji macOS (NFD) vs Windows/Linux (NFC) (`test_password_unicode_normalization_nfc_nfd`).
@@ -271,20 +271,23 @@ python3 -m unittest -v test_cybersec.py
    - **Przypadki brzegowe nośnika:** Prawidłowa obsługa nośnika jednosłownego (`test_single_word_carrier_roundtrip`) oraz nośników ze znacznikiem UTF-8 BOM (`test_carrier_with_bom_roundtrip`).
    - **Walidacja deserializacji:** Odrzucenie zwykłych znaków przekazanych do dekodera binarnego (`test_zero_width_to_bytes_non_zw_rejected`).
 
-2. **Moduł integracyjny CLI (`TestStegoCryptCLI` – 6 testów):**
+2. **Moduł integracyjny CLI (`TestStegoCryptCLI` – 8 testów):**
    - **Domyślna pomoc:** Wywołanie bez argumentów wyświetla pomoc i zwraca kod 0 (`test_cli_no_args_shows_help`).
    - **Tryb demonstracyjny:** Prawidłowe działanie podkomendy `demo` z kodem wyjścia 0 (`test_cli_demo_command`).
    - **Pełny cykl I/O na plikach:** Obsługa parametrów `-cf`, `-sf`, `-o`, `-i` z kodem wyjścia 0 (`test_cli_hide_and_extract_roundtrip_with_files`).
-   - **Elegancka obsługa błędów:** Pusty nośnik kończy się kodem 1 bez śladu stosu traceback (`test_cli_error_empty_carrier`).
+   - **Elegancka obsługa błędów i walidacji:** Pusty nośnik kończy się kodem 1 bez śladu stosu traceback (`test_cli_error_empty_carrier`), a jawne puste wartości `-c ""`, `-s ""`, `-t ""` trafiają do walidacji wartości (`test_cli_empty_string_args_reach_validation`).
+   - **Stripowanie UTF-8 BOM z plików `-sf`:** Automatyczne usuwanie wiodącego `\ufeff` (np. z PowerShell 5.1) przy odczycie pliku z tajną wiadomością (`test_cli_hide_secret_file_strips_utf8_bom`).
    - **Wykluczające się flagi:** Podanie sprzecznych parametrów (np. `-c` i `-cf`) zwraca kod 2 `argparse` (`test_cli_mutually_exclusive_args`).
    - **Brak steganogramu:** Błąd ekstrakcji ze zwykłego tekstu zwraca kod 1 (`test_cli_extract_invalid_text`).
 
-3. **Moduł trybu interaktywnego i skryptów startowych (`TestStegoCryptInteractive` – 8 testów):**
+3. **Moduł trybu interaktywnego i skryptów startowych (`TestStegoCryptInteractive` – 11 testów):**
    - **Pełny cykl E2E przez potok stdin:** Ukrycie wiadomości do pliku i odszyfrowanie w jednym przebiegu `--interactive` (`test_interactive_hide_and_extract_roundtrip_with_files`).
    - **Obsługa błędnego hasła i braku pliku:** Czytelne komunikaty `[BŁĄD]` bez zrzutu stosu (`Traceback`) i bezpieczny powrót do menu (`test_interactive_wrong_password_graceful_error`, `test_interactive_missing_file_graceful_error`).
    - **Wprowadzanie bezpośrednie i weryfikacja hasła:** Przepływ bez plików (`test_interactive_direct_text_roundtrip`) oraz ponawianie przy niezgodnym powtórzeniu hasła (`test_interactive_password_mismatch_retries`).
    - **Odporność menu, demo i instrukcja:** Nieprawidłowy wybór opcji, przerwanie `EOFError`/`KeyboardInterrupt` (`test_interactive_invalid_menu_choice_and_eof_exit`), wbudowane opcje `[3]` Demo i `[4]` Instrukcja (`test_interactive_help_and_demo_menu_options`).
-   - **Skrypty startowe, LF i prywatność:** Weryfikacja obecności `stegocrypt.ps1`, `stegocrypt.sh`, `.gitattributes`, końców linii LF w `.sh` oraz braku prywatnych ścieżek użytkownika (`test_wrappers_and_privacy_hygiene`).
+   - **Skrypty startowe, LF i prywatność:** Weryfikacja obecności `stegocrypt.ps1`, `stegocrypt.sh`, `.gitattributes`, `.gitignore`, końców linii LF w `.sh` oraz braku prywatnych ścieżek użytkownika (`test_wrappers_and_privacy_hygiene`).
+   - **Inteligentny odczyt plików i auto-fallback:** Domyślny Enter (`wynik.txt`), wykrywanie nazwy pliku w opcji bezpośredniej i automatyczne przełączenie na plik wyjściowy po wskazaniu zwykłego pliku wejściowego (`test_interactive_extract_default_enter_and_filename_in_direct_option`).
+   - **Priorytet opcji menu i odzysk BOM / `_LAST_STEGO_FILE`:** Wybory `1`/`2` zachowują priorytet nad plikami o nazwach `1`/`2` w katalogu roboczym (`test_interactive_menu_choice_prioritized_over_cwd_files_named_1_or_2`), a wczytywanie pliku w trybie interaktywnym usuwa UTF-8 BOM i odzyskuje steganogram przez `_LAST_STEGO_FILE` (`test_interactive_secret_file_strips_utf8_bom_and_paste_recovery_uses_last_file`).
 
 ---
 
@@ -340,4 +343,3 @@ python3 -m unittest -v test_cybersec.py
 ---
 
 Projekt został zweryfikowany, zatwierdzony i zaimplementowany przeze mnie, z wykorzystaniem Gemini Argon 4
-

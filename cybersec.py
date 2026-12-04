@@ -260,13 +260,19 @@ def extract_secret(stego_text: str, password: str) -> str:
     # 1. Co najmniej 512 bitów (minimalny rozmiar nagłówka: 64B * 8)
     # 2. Całkowitą podzielność liczby bitów przez 8 (wyrównanie bajtowe)
     payload_part = None
+    corrupted_part = None
     for part in parts[1:]:
         bits = [ch for ch in part if ch in (ZW_ZERO, ZW_ONE)]
-        if len(bits) >= HEADER_SIZE * 8 and len(bits) % 8 == 0:
-            payload_part = part
-            break
+        if len(bits) >= HEADER_SIZE * 8:
+            if len(bits) % 8 == 0:
+                payload_part = part
+                break
+            if corrupted_part is None:
+                corrupted_part = part
 
     if not payload_part:
+        if corrupted_part is not None:
+            zero_width_to_bytes(corrupted_part)
         raise ValueError("Znaleziono znaczniki StegoCrypt, ale ładunek danych jest pusty.")
 
     raw_bytes = zero_width_to_bytes(payload_part)
@@ -336,7 +342,7 @@ def _read_text_file_safe(raw_path: str) -> str:
         raise ValueError(f"Podana ścieżka '{path}' jest folderem, a nie plikiem.")
     try:
         with open(path, "r", encoding="utf-8") as f:
-            return f.read()
+            return f.read().lstrip("\ufeff")
     except (OSError, UnicodeDecodeError) as e:
         raise ValueError(f"Nie można odczytać pliku '{path}': {e}")
 
@@ -351,7 +357,7 @@ def _write_text_file_safe(raw_path: str, content: str) -> str:
     try:
         with open(path, "w", encoding="utf-8") as f:
             f.write(content)
-    except (OSError, UnicodeDecodeError) as e:
+    except (OSError, UnicodeEncodeError) as e:
         raise ValueError(f"Nie można zapisać pliku '{path}': {e}")
     return path
 
@@ -461,20 +467,21 @@ def _prompt_interactive_source(
         if choice == "0":
             return None
 
-        norm_choice_path = _normalize_user_path(choice)
-        if norm_choice_path and os.path.isfile(norm_choice_path):
-            try:
-                content = _read_text_file_safe(norm_choice_path)
-                if not content.strip():
-                    print_fn(f"[BŁĄD] {allow_blank_warning}")
-                    continue
-                return _resolve_extract_file_fallback(norm_choice_path, content, file_hint, prefer_file, print_fn)
-            except ValueError as e:
-                print_fn(f"[BŁĄD] {e}")
-                continue
-
         direct_choice = "2" if prefer_file else "1"
         file_choice = "1" if prefer_file else "2"
+
+        if choice not in (direct_choice, file_choice):
+            norm_choice_path = _normalize_user_path(choice)
+            if norm_choice_path and os.path.isfile(norm_choice_path):
+                try:
+                    content = _read_text_file_safe(norm_choice_path)
+                    if not content.strip():
+                        print_fn(f"[BŁĄD] {allow_blank_warning}")
+                        continue
+                    return _resolve_extract_file_fallback(norm_choice_path, content, file_hint, prefer_file, print_fn)
+                except ValueError as e:
+                    print_fn(f"[BŁĄD] {e}")
+                    continue
 
         if choice == direct_choice:
             while True:
@@ -497,11 +504,15 @@ def _prompt_interactive_source(
                             continue
                         return _resolve_extract_file_fallback(norm_text_path, content, file_hint, prefer_file, print_fn)
                     if prefer_file:
-                        if os.path.isfile(file_hint):
+                        candidates: list[str] = []
+                        for cand in (_LAST_STEGO_FILE, file_hint):
+                            if cand and cand not in candidates and os.path.isfile(cand):
+                                candidates.append(cand)
+                        for cand in candidates:
                             try:
-                                hint_content = _read_text_file_safe(file_hint)
+                                hint_content = _read_text_file_safe(cand)
                             except ValueError:
-                                hint_content = ""
+                                continue
                             if ZW_DELIM in hint_content:
                                 visible = (
                                     hint_content.replace(ZW_ZERO, "")
@@ -510,9 +521,9 @@ def _prompt_interactive_source(
                                     .lstrip("\ufeff")
                                     .strip()
                                 )
-                                if visible == text.strip():
+                                if visible == text.lstrip("\ufeff").strip():
                                     print_fn(
-                                        f"[INFO] Konsola Windows usunęła niewidoczne znaki przy wklejaniu — automatycznie wczytano pełny steganogram z pliku '{file_hint}'."
+                                        f"[INFO] Konsola Windows usunęła niewidoczne znaki przy wklejaniu — automatycznie wczytano pełny steganogram z pliku '{cand}'."
                                     )
                                     return hint_content
                         print_fn(
@@ -782,7 +793,7 @@ def main():
                     carrier = f.read()
             except (OSError, UnicodeDecodeError) as e:
                 sys.exit(f"[BŁĄD] Błąd operacji na pliku: {e}")
-        elif args.carrier:
+        elif args.carrier is not None:
             carrier = args.carrier
         else:
             sys.exit("Błąd: Podaj tekst nośny za pomocą -c lub -cf.")
@@ -793,10 +804,10 @@ def main():
                 sys.exit(f"Błąd: Plik z tajną wiadomością '{args.secret_file}' nie istnieje.")
             try:
                 with open(args.secret_file, "r", encoding="utf-8") as f:
-                    secret = f.read()
+                    secret = f.read().lstrip("\ufeff")
             except (OSError, UnicodeDecodeError) as e:
                 sys.exit(f"[BŁĄD] Błąd operacji na pliku: {e}")
-        elif args.secret:
+        elif args.secret is not None:
             secret = args.secret
         else:
             sys.exit("Błąd: Podaj tajną wiadomość za pomocą -s lub -sf.")
@@ -811,7 +822,7 @@ def main():
             try:
                 with open(args.output, "w", encoding="utf-8") as f:
                     f.write(result)
-            except (OSError, UnicodeDecodeError) as e:
+            except (OSError, UnicodeEncodeError) as e:
                 sys.exit(f"[BŁĄD] Błąd operacji na pliku: {e}")
             print(f"[OK] Zamaskowany tekst pomyślnie zapisano do: {args.output}")
         else:
@@ -829,7 +840,7 @@ def main():
                     stego_text = f.read()
             except (OSError, UnicodeDecodeError) as e:
                 sys.exit(f"[BŁĄD] Błąd operacji na pliku: {e}")
-        elif args.text:
+        elif args.text is not None:
             stego_text = args.text
         else:
             sys.exit("Błąd: Podaj tekst wejściowy za pomocą -t lub -i.")
@@ -844,7 +855,7 @@ def main():
             try:
                 with open(args.output, "w", encoding="utf-8") as f:
                     f.write(secret)
-            except (OSError, UnicodeDecodeError) as e:
+            except (OSError, UnicodeEncodeError) as e:
                 sys.exit(f"[BŁĄD] Błąd operacji na pliku: {e}")
             print(f"[OK] Odszyfrowaną treść zapisano do: {args.output}")
         else:
